@@ -222,3 +222,16 @@ def test_분류는_넘겨준_값을_쓰고_없는_새_제품은_검토_목록(bu
     assert row(r, "D2")["category"] is None
     assert r.new_without_category == ["D2"]
     assert r.stats.new_products == 1
+
+
+def test_회사_이름_칸의_해당없음은_없는_것으로_넘긴다(builder, brand_inputs):
+    # 영양성분DB 는 판매원 · 수입원이 없을 때 「해당없음」이라고 적어 오기도 한다
+    builder.build(MasterInput(nutri_db=[
+        nutri("D1", "초콜릿", "VALRHONA SAS", None, "100g", "1", "1",
+              SELLER_MANUFAC_NM="해당없음", IMP_MANUFAC_NM="해당없음"),
+        nutri("D2", "요구르트", "(주)에치와이", None, "100g", "1", "1", SELLER_MANUFAC_NM="해당 없음"),
+    ]))
+    d1 = next(i for i in brand_inputs if i.product_name == "초콜릿")
+    d2 = next(i for i in brand_inputs if i.product_name == "요구르트")
+    assert d1.seller is None and d1.importer is None and d1.maker == "VALRHONA SAS"
+    assert d2.seller is None and d2.maker == "(주)에치와이"

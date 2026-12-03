@@ -22,7 +22,7 @@ from ..brand.names import NameRules, compact
 from ..columns import NUTRIENT_COLUMNS
 from ..jtext import jstrip
 from . import grouping as grp
-from .rules import (NUTRI_DB_FIELDS, NUTRIENTS, Amount, Basis, amount, amount_of, basis, digits, foodqr_nutrient_index,
+from .rules import (NUTRI_DB_FIELDS, NUTRIENTS, Amount, Basis, amount, amount_of, basis, company, digits, foodqr_nutrient_index,
                     format_number, gtin14, number, per100, report_no, text, whole)
 
 Row = Mapping[str, str | None]
@@ -330,7 +330,7 @@ class MasterBuilder:
         # 880 번호 주인표 (brand.md 조회표 4) — 판매원이 있는 행만, 앞 9자리별 판매원 다수결
         votes: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
         for row in nutri_rows:
-            seller = text(row.nutri.get("SELLER_MANUFAC_NM"))
+            seller = company(row.nutri.get("SELLER_MANUFAC_NM"))
             if seller is None or row.report_no is None:
                 continue
             owner = self._clean(seller)
@@ -363,8 +363,10 @@ class MasterBuilder:
                     if o is not None and not _BAD_OWNER.search(o):
                         owners[o] += 1
             r = rep.nutri
-            brand = self.brand_fn(BrandInput(g, r.get("FOOD_NM_KR"), r.get("SELLER_MANUFAC_NM"), r.get("MAKER_NM"),
-                                             r.get("IMP_MANUFAC_NM"), _most_common(owners) if owners else None))
+            # 회사 이름 칸의 「해당없음」은 없는 것으로 넘긴다 (그대로 넘기면 「해당없음」이 브랜드가 된다)
+            brand = self.brand_fn(BrandInput(g, r.get("FOOD_NM_KR"), company(r.get("SELLER_MANUFAC_NM")),
+                                             company(r.get("MAKER_NM")), company(r.get("IMP_MANUFAC_NM")),
+                                             _most_common(owners) if owners else None))
             for row in rows:
                 row.brand = text(brand)
         return grouping

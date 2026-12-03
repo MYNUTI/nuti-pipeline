@@ -103,3 +103,12 @@ def test_지명은_시군구를_뗀다():
     assert place_name("강남구") == "강남"
     assert place_name("중구") is None             # 떼면 1글자
     assert place_name("123") is None
+
+
+def test_회사_이름_칸의_해당없음은_None():
+    from nuti_pipeline.compute.rules import company
+    assert company("해당없음") is None
+    assert company(" 해당 없음 ") is None
+    assert company("") is None
+    assert company(None) is None
+    assert company("(주)오뚜기") == "(주)오뚜기"

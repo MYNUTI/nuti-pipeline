@@ -22,6 +22,17 @@ def text(s: str | None) -> str | None:
     return t or None
 
 
+# 영양성분DB 판매원 · 수입원 칸은 없을 때 빈칸 대신 「해당없음」이라고 적어 오기도 한다
+# (2026-12-03 전체 확인: 판매원 3,942행 · 수입원 1,504행, 다른 표기는 없음)
+NOT_APPLICABLE = "해당없음"
+
+
+def company(s: str | None) -> str | None:
+    """회사 이름 칸 — text() 와 같고, 「해당없음」도 없는 것으로 본다."""
+    t = text(s)
+    return None if t is None or t.replace(" ", "") == NOT_APPLICABLE else t
+
+
 def number(s: str | None) -> float | None:
     """숫자 문자열 → float. 비었거나 숫자가 아니면 None. 천 단위 쉼표는 뗀다 (영양성분DB 에 "1,670.000" 같은 값이 있음)."""
     t = text(s)
