@@ -253,12 +253,13 @@ class Collector:
     def snapshot(self, api_name: str) -> Snapshot:
         def one(sql: str, *args) -> RoundInfo | None:
             row = self.conn.execute(
-                f"SELECT mode, status, cond_value, started_at FROM rounds WHERE api=? {sql} ORDER BY id DESC LIMIT 1",
-                (api_name, *args)).fetchone()
+                f"SELECT mode, status, cond_value, started_at, finished_at FROM rounds WHERE api=? {sql} "
+                "ORDER BY id DESC LIMIT 1", (api_name, *args)).fetchone()
             if not row:
                 return None
             return RoundInfo(Mode(row["mode"]), RoundStatus(row["status"]), row["cond_value"],
-                             datetime.strptime(row["started_at"], TS))
+                             datetime.strptime(row["started_at"], TS),
+                             datetime.strptime(row["finished_at"], TS) if row["finished_at"] else None)
         return Snapshot(
             latest=one(""),
             latest_full=one("AND mode='FULL'"),

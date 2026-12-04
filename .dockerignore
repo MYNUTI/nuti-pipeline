@@ -1,0 +1,18 @@
+ckerignore
+ · TXT
+# 이미지에 넣지 않는 것 — 키 · 상태 · 데이터 팀 표 · 로컬 환경
+.env
+.venv/
+data/
+tables/
+docs/
+tests/
+.git/
+.github/
+deploy/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+*.csv
+commit-msg.txt
+ 

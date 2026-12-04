@@ -1,0 +1,19 @@
+# 서버의 /srv/nuti/pipeline/docker-compose.yml 로 둔다 (api 쪽 compose 와 따로).
+# 상시 켜 두는 서비스가 아니다 — 호스트 cron 이 `docker compose run --rm pipeline <명령>` 으로 띄우고 끝나면 내려간다.
+name: nuti-pipeline
+
+services:
+  pipeline:
+    image: ghcr.io/mynuti/nuti-pipeline:latest
+    env_file: /srv/nuti/pipeline.env      # 인증키 (deploy/pipeline.env.example 참고)
+    environment:
+      DATA_DIR: /data
+      BRAND_TABLES_DIR: /data/tables/brand
+    volumes:
+      # state.db · csv/ · tables/brand 가 들어 있는 서버 폴더. api 는 이 안의 csv/ 만 읽기 전용으로 붙인다
+      - /srv/nuti/data:/data
+    # 서버 메모리 909MB 를 api(Java)와 나눠 쓴다. 파이프라인은 실제 메모리 450MB 까지만 쓰고
+    # 넘치는 만큼은 스왑으로 (build 최대 약 710MB — 주 1회라 느려져도 괜찮다). 서버에 스왑이 있어야 한다 (deploy/README.md)
+    mem_limit: 450m
+    memswap_limit: 2g
+    restart: "no"

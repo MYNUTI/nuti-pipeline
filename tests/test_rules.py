@@ -104,6 +104,14 @@ def test_전량이_실패하면_24시간_뒤에_다시():
     assert decide(A["C002"], datetime(2026, 11, 18, 2, 0), s) == Start(Mode.FULL, None)
 
 
+def test_이틀_넘게_받다가_실패한_전량은_실패한_때부터_24시간_기다린다():
+    # 11-25 시작해 11-27 01시에 실패한 C002 — 시작 시각 기준이면 바로 다시 열렸다
+    failed = RoundInfo(Mode.FULL, RoundStatus.FAILED, None, datetime(2026, 11, 25, 20, 0), datetime(2026, 11, 27, 1, 0))
+    s = Snapshot(latest=failed, latest_full=failed)
+    assert decide(APIS["C002"], datetime(2026, 11, 27, 2, 0), s) is None
+    assert decide(APIS["C002"], datetime(2026, 11, 28, 1, 30), s) == Start(Mode.FULL, None)
+
+
 def test_받는_중이면_열지_않는다():
     running = RoundInfo(Mode.FULL, RoundStatus.RUNNING, None, datetime(2026, 11, 16, 20, 0))
     s = Snapshot(running, running, None, None)

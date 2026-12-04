@@ -1,0 +1,22 @@
+# 서버 사용자 crontab — `crontab deploy/crontab` 으로 넣는다 (docker 를 쓸 수 있는 사용자).
+# 시각은 서버 시간대 기준 → 서버를 Asia/Seoul 로 맞춰 둘 것 (deploy/README.md 1단계).
+SHELL=/bin/bash
+PATH=/usr/local/bin:/usr/bin:/bin
+C=docker compose -f /srv/nuti/pipeline/docker-compose.yml
+L=/srv/nuti/logs
+
+# 수집 — 10분마다. 주기가 된 API 회차를 열고, 받는 중인 회차를 한도 안에서 이어 받는다
+*/10 * * * * $C run --rm pipeline collect >> $L/collect.log 2>&1
+
+# 계산 → CSV — 월요일 07시 (Java 가 월요일 08시에 읽는다).
+# 수집이 돌고 있으면 잠금 때문에 건너뛰므로 15분 간격으로 네 번 시도. 이미 만들었으면 "새로 끝난 회차 없음"으로 건너뛴다
+0,15,30,45 7 * * 1 $C run --rm pipeline build >> $L/build.log 2>&1
+
+# 새 이미지 받기 — 매일 05:30 (GitHub Actions 가 올린 latest). 다음 실행부터 새 코드로 돈다
+30 5 * * * $C pull -q >> $L/pull.log 2>&1
+
+# 오래된 CSV 지우기 — 35일 지난 것 (Java 는 가장 새 파일만 읽는다)
+0 4 * * * find /srv/nuti/data/csv /srv/nuti/data/preview -name 'product_master_*.csv' -mtime +35 -delete 2>/dev/null
+
+# 로그 줄이기 — 매달 1일, 파일마다 마지막 5,000줄만 남긴다
+0 4 1 * * for f in $L/*.log; do tail -n 5000 "$f" > "$f.tmp" && mv "$f.tmp" "$f"; done

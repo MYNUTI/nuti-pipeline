@@ -1,0 +1,44 @@
+# main 에 push 하면: 테스트 → 이미지 빌드 → GHCR 에 올림 (ghcr.io/<레포 소유자>/nuti-pipeline:latest · :<커밋>)
+# 서버는 매일 새벽 cron 의 `docker compose pull` 로 새 이미지를 받는다 (deploy/crontab)
+name: image
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 테스트
+        run: |
+          pip install . pytest
+          pytest
+
+      - name: 이미지 이름 (GHCR 는 소문자만)
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:${{ github.sha }}
