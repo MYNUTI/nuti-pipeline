@@ -68,7 +68,7 @@ def after_page(api: Api, total: int | None, received_after: int, rows_this_page:
 # | 영양성분DB · 푸드QR 3종            | 7일마다          | 전량                                                 |
 # | HACCP                              | 30일마다         | 전량                                                 |
 # | I0300                              | 해마다, 밤       | 전량, EVL_YR = 작년                                  |
-# 받는 중인 회차가 있으면 열지 않음. 전량이 실패하면 24시간 뒤 다시 엶.
+# 받는 중인 회차가 있으면 열지 않음. 전량이 실패하면 실패한 때부터 24시간 뒤 다시 엶.
 # 식품안전나라 큰 전량(I0490 제외)은 밤(19~06시)에만 이어 받음.
 
 NIGHT_FROM, NIGHT_TO = 19, 6
@@ -93,6 +93,7 @@ class RoundInfo:
     status: RoundStatus
     cond_value: str | None
     started_at: datetime
+    finished_at: datetime | None = None  # 끝났거나 실패한 시각 (받는 중이면 None)
 
 
 @dataclass(frozen=True)
@@ -118,8 +119,12 @@ def _full_due(s: Snapshot, now: datetime, days: int) -> bool:
 
 
 def _recent_full_failure(s: Snapshot, now: datetime) -> bool:
+    """마지막 전량이 최근 24시간 안에 실패했는가 — 실패한 시각 기준.
+    (시작 시각 기준이면 이틀 넘게 받는 큰 API 는 실패하자마자 바로 다시 열려 같은 실패를 되풀이한다)"""
     f = s.latest_full
-    return f is not None and f.status is RoundStatus.FAILED and f.started_at > now - timedelta(days=1)
+    if f is None or f.status is not RoundStatus.FAILED:
+        return False
+    return (f.finished_at or f.started_at) > now - timedelta(days=1)
 
 
 def decide(api: Api, now: datetime, s: Snapshot) -> Start | None:

@@ -66,3 +66,15 @@ pipeline verify-hash product_master.csv      # CSV 의 content_hash 를 다시 �
 ## 상태 저장
 
 상태(회차, 호출 기록, 원본, 묶음, 분류표)는 전부 `{DATA_DIR}/state.db`(SQLite) 하나에 있다. 표 설명은 `src/nuti_pipeline/state/db.py` 맨 위에 있다.
+
+## 배포
+
+서버(EC2)에 올리는 방법은 [deploy/README.md](deploy/README.md).
+
+| 파일 | 내용 |
+| --- | --- |
+| `Dockerfile` | 파이프라인 이미지 |
+| `.github/workflows/image.yml` | main 에 push 하면 테스트 → 이미지 빌드 → GHCR |
+| `deploy/docker-compose.yml` | 서버에서 컨테이너 띄우는 설정 (data 폴더 · 메모리 상한) |
+| `deploy/crontab` | 10분마다 수집, 월요일 07시 CSV, 매일 새 이미지 받기, 오래된 CSV 지우기 |
+| `deploy/pipeline.env.example` | 서버 인증키 파일 양식 |
