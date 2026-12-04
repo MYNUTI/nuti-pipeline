@@ -27,7 +27,7 @@ from .brand.resolver import BrandResolver, rules_with_places
 from .brand.tables import BrandTables
 from .collect.collector import TS, kst_now
 from .compute.grouping import Stored
-from .compute.master import FOODQR_PREFIX, MasterBuilder, MasterInput, Stats
+from .compute.master import FOODQR_PREFIX, MasterBuilder, MasterInput, Stats, latest_ingredient_rows
 from .compute.rules import place_name, report_no, text
 from .csv_out import write_master
 
@@ -74,6 +74,69 @@ def raw_rows(conn: sqlite3.Connection, api: str) -> Iterator[dict[str, str | Non
         yield {k: _s(v) for k, v in json.loads(data).items()}
 
 
+# 계산(compute/master.py · build.load_input)에서 읽는 칸 — 원본을 메모리에 올릴 때 이 칸만 남긴다.
+# 여기 없는 칸을 읽으면 Record.get 이 KeyError 를 낸다 (조용히 None 이 되어 결과가 바뀌는 일이 없게).
+FIELDS: dict[str, tuple[str, ...]] = {
+    "NUTRI_DB": ("FOOD_CD", "FOOD_NM_KR", "DB_GRP_NM", "DB_CLASS_NM", "MAKER_NM", "SELLER_MANUFAC_NM",
+                 "IMP_MANUFAC_NM", "ITEM_REPORT_NO", "Z10500", "FOOD_REF_NM",
+                 "AMT_NUM1", "AMT_NUM13", "AMT_NUM6", "AMT_NUM7", "AMT_NUM4",
+                 "AMT_NUM25", "AMT_NUM24", "AMT_NUM23", "AMT_NUM8", "AMT_NUM3"),
+    "FOODQR_LIST": ("ELB_MNG_NO", "LGG_CD", "BRCD_NO", "VLD_BGNG_YMD", "VER_NO", "PRDCT_NM", "CTV", "BZENTY_NM",
+                    "FOOD_TYPE_CD_NM"),
+    "FOODQR_NUTRITION": ("ELB_MNG_NO", "IMRPT_NO", "BRCD_NO", "NTRTN_INDCT_SN", "NTRTN_INDCT_CD", "NTRTN_INDCT_TCT",
+                         "NTRTN_INDCT_TCD", "NIRWMT_NM", "CTA", "NTRTN_ICUT_CTV", "NTRTN_ICUT_CVUCD"),
+    "FOODQR_MAKER": ("ELB_MNG_NO", "IMRPT_NO", "BRCD_NO", "BUES_NM"),
+    "HACCP": ("prdlstReportNo", "barcode", "prdlstNm", "manufacture", "rawmtrl"),
+    "C005": ("PRDLST_REPORT_NO", "BAR_CD", "PRDLST_NM", "BSSH_NM"),
+    "I2570": ("PRDLST_REPORT_NO", "BRCD_NO", "PRDT_NM", "CMPNY_NM"),
+    "C002": ("PRDLST_REPORT_NO", "RAWMTRL_NM", "CHNG_DT"),
+    "C006": ("PRDLST_REPORT_NO", "RAWMTRL_NM", "CHNG_DT"),
+    "I0490": ("PRDLST_REPORT_NO", "BRCDNO"),
+}
+
+
+def record_type(fields: tuple[str, ...]) -> type:
+    """칸 목록이 정해진 가벼운 행 — dict 대신 tuple 하나 (행마다 dict 를 두면 같은 내용에 몇 배 메모리가 든다).
+    get(칸) 은 dict.get 과 같게 값 또는 None. 목록에 없는 칸이면 KeyError."""
+    index = {f: i for i, f in enumerate(fields)}
+
+    class Record(tuple):
+        __slots__ = ()
+
+        def get(self, key: str, default=None):
+            v = self[index[key]]
+            return default if v is None else v
+
+    return Record
+
+
+_SHARE_MAX = 24  # 이보다 짧은 값은 같은 글자면 한 객체를 같이 쓴다 (숫자 · 회사 이름 · 단위처럼 되풀이되는 값)
+
+
+def records(conn: sqlite3.Connection, api: str) -> list:
+    """api 의 DONE 회차 행을 받은 순서대로, FIELDS 칸만 남긴 Record 목록."""
+    return list(iter_records(conn, api))
+
+
+def iter_records(conn: sqlite3.Connection, api: str) -> Iterator:
+    """records 와 같은 행을 하나씩 (목록으로 모으지 않는다)."""
+    fields = FIELDS[api]
+    rec = record_type(fields)
+    shared: dict[str, str] = {}
+    cur = conn.execute(
+        "SELECT r.data FROM raw r JOIN rounds o ON o.id = r.round_id "
+        "WHERE r.api = ? AND o.status = 'DONE' ORDER BY r.id", (api,))
+    for (data,) in cur:
+        d = json.loads(data)
+        vals = []
+        for f in fields:
+            v = _s(d.get(f))
+            if v is not None and len(v) <= _SHARE_MAX:
+                v = shared.setdefault(v, v)
+            vals.append(v)
+        yield rec(vals)
+
+
 def blockers(conn: sqlite3.Connection) -> list[str]:
     """계산을 막는 이유. 필요한 API 가 전량을 한 번도 끝까지 받지 못했으면 막는다."""
     out = []
@@ -112,39 +175,44 @@ def place_names(conn: sqlite3.Connection) -> set[str]:
 
 
 def load_input(conn: sqlite3.Connection) -> tuple[MasterInput, dict[str, str | None]]:
-    """원본 → MasterInput. 두 번째 값은 master_id → 원천 식품유형 (분류 검토용)."""
-    nutri = list(raw_rows(conn, "NUTRI_DB"))
-    foodqr_list = list(raw_rows(conn, "FOODQR_LIST"))
-    nutrition = list(raw_rows(conn, "FOODQR_NUTRITION"))
-    maker = list(raw_rows(conn, "FOODQR_MAKER"))
+    """원본 → MasterInput. 두 번째 값은 분류표에 없는 새 제품의 master_id → 원천 식품유형 (분류 검토용)."""
+    nutri = records(conn, "NUTRI_DB")
+    foodqr_list = records(conn, "FOODQR_LIST")
+    nutrition = records(conn, "FOODQR_NUTRITION")
+    maker = records(conn, "FOODQR_MAKER")
 
     # 큰 API 는 우리 제품 보고번호만 남긴다 (영양성분DB + 푸드QR 영양 · 제조의 보고번호)
     needed = {report_no(r.get("ITEM_REPORT_NO")) for r in nutri}
     needed |= {report_no(r.get("IMRPT_NO")) for r in (*nutrition, *maker)}
     needed.discard(None)
 
-    def ours(api: str) -> list[dict[str, str | None]]:
-        return [r for r in raw_rows(conn, api) if report_no(r.get("PRDLST_REPORT_NO")) in needed]
+    def ours(api: str) -> list:
+        """C002 · C006 — 우리 제품 보고번호의 행 중 원재료로 쓸 행만 (보고번호마다 하나, 계산과 같은 규칙)."""
+        return latest_ingredient_rows(r for r in iter_records(conn, api)
+                                      if report_no(r.get("PRDLST_REPORT_NO")) in needed)
 
     discontinued = frozenset(rn for r in raw_rows(conn, "I2852")
                              if (rn := report_no(r.get("PRDLST_REPORT_NO"))) in needed)
 
-    categories = {r["master_id"]: r["category"] for r in conn.execute("SELECT master_id, category FROM category_map")}
+    codes: dict[str, str] = {}
+    categories = {r["master_id"]: (None if r["category"] is None else codes.setdefault(r["category"], r["category"]))
+                  for r in conn.execute("SELECT master_id, category FROM category_map")}
     stored = {r["food_cd"]: Stored(r["group_key"], bool(r["is_representative"]))
               for r in conn.execute("SELECT food_cd, group_key, is_representative FROM brand_groups")}
 
+    # 식품유형은 분류 검토(분류표에 없는 새 제품)에만 쓴다 — 새 제품 것만 남긴다
     food_type: dict[str, str | None] = {}
     for r in nutri:
-        if (fid := text(r.get("FOOD_CD"))) is not None:
+        if (fid := text(r.get("FOOD_CD"))) is not None and fid not in categories:
             food_type[fid] = text(r.get("FOOD_REF_NM"))
     for r in foodqr_list:
-        if (elb := text(r.get("ELB_MNG_NO"))) is not None:
+        if (elb := text(r.get("ELB_MNG_NO"))) is not None and FOODQR_PREFIX + elb not in categories:
             food_type[FOODQR_PREFIX + elb] = text(r.get("FOOD_TYPE_CD_NM"))
 
     inp = MasterInput(
         nutri_db=nutri, foodqr_list=foodqr_list, foodqr_nutrition=nutrition, foodqr_maker=maker,
-        haccp=list(raw_rows(conn, "HACCP")), c005=list(raw_rows(conn, "C005")), i2570=list(raw_rows(conn, "I2570")),
-        c002=ours("C002"), c006=ours("C006"), i0490=list(raw_rows(conn, "I0490")),
+        haccp=records(conn, "HACCP"), c005=records(conn, "C005"), i2570=records(conn, "I2570"),
+        c002=ours("C002"), c006=ours("C006"), i0490=records(conn, "I0490"),
         discontinued=discontinued, categories=categories, stored_groups=stored,
     )
     return inp, food_type
@@ -180,11 +248,12 @@ def run(conn: sqlite3.Connection, csv_dir: Path, *, force: bool = False, again: 
     # 데이터 팀 키와 공식이 같으면 쿠팡 보정 · 11-12 고침이 그대로 걸린다. 몇 개가 맞았는지 결과에 남긴다
 
     until = seen_until(conn)
-    inp, food_type = load_input(conn)
     places = place_names(conn)
     rep.place_names = len(places)
     rules = rules_with_places(places)
+    inp, food_type = load_input(conn)
     result = MasterBuilder(rules, BrandResolver(tables, rules).resolve).build(inp)
+    del inp  # 원본은 계산이 끝나면 더 쓰지 않는다 — 출력 행을 만드는 동안 메모리를 돌려받는다
     rep.stats = result.stats
     rep.new_groups = result.stats.new_groups
     keys = set(result.grouping.group_of.values())
@@ -193,22 +262,25 @@ def run(conn: sqlite3.Connection, csv_dir: Path, *, force: bool = False, again: 
 
     # 분류: 새 제품 → 규칙 → 남은 것은 이번 CSV 에서 뺀다
     new_ids = set(result.new_without_category)
-    by_rule = categorize_new([r for r in result.rows if r["master_id"] in new_ids], food_type)
+    new_rows = result.rows_for(new_ids)
+    by_rule = categorize_new([new_rows[m] for m in result.new_without_category], food_type)
     held = [m for m in result.new_without_category if m not in by_rule]
     held_set = set(held)
     rep.held_back = held
     now = kst_now().strftime(TS)
-    out_rows = []
-    for r in result.rows:
-        if r["master_id"] in held_set:
-            continue
-        if r["master_id"] in by_rule:
-            r["category"] = by_rule[r["master_id"]]
-        out_rows.append(r)
+
+    def out_rows() -> Iterator[dict[str, str | None]]:
+        """CSV 에 쓸 행을 하나씩 — 32만 행을 한꺼번에 만들어 두지 않는다."""
+        for r in result.iter_rows():
+            if r["master_id"] in held_set:
+                continue
+            if r["master_id"] in by_rule:
+                r["category"] = by_rule[r["master_id"]]
+            yield r
 
     if dry_run:
         preview_dir = csv_dir.parent / "preview"
-        path, n = write_master(out_rows, preview_dir, allow_second=True)
+        path, n = write_master(out_rows(), preview_dir, allow_second=True)
         rep.file, rep.rows = path, n
         return rep
 
@@ -218,7 +290,7 @@ def run(conn: sqlite3.Connection, csv_dir: Path, *, force: bool = False, again: 
         conn.executemany("INSERT INTO category_map(master_id, category, origin, updated_at) VALUES (?,?, 'rule', ?) "
                          "ON CONFLICT(master_id) DO UPDATE SET category=excluded.category, origin='rule', "
                          "updated_at=excluded.updated_at", [(m, c, now) for m, c in by_rule.items()])
-        rows_by_id = {r["master_id"]: r for r in result.rows}
+        rows_by_id = new_rows
         conn.executemany(
             "INSERT INTO category_review(master_id, product_name, maker, food_type, first_seen, last_seen) "
             "VALUES (?,?,?,?,?,?) ON CONFLICT(master_id) DO UPDATE SET product_name=excluded.product_name, "
@@ -230,7 +302,7 @@ def run(conn: sqlite3.Connection, csv_dir: Path, *, force: bool = False, again: 
         conn.executemany("INSERT INTO _held VALUES (?)", [(m,) for m in held])
         conn.execute("DELETE FROM category_review WHERE master_id NOT IN (SELECT master_id FROM _held)")
 
-    path, n = write_master(out_rows, csv_dir, allow_second=again)
+    path, n = write_master(out_rows(), csv_dir, allow_second=again)
     rep.file, rep.rows = path, n
     with conn:
         conn.execute("INSERT INTO builds(built_at, file_name, row_count, held_back, seen_until) VALUES (?,?,?,?,?)",

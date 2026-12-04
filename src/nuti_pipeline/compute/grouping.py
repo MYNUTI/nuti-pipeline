@@ -15,13 +15,13 @@ from dataclasses import dataclass, field
 from .rules import norm
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Stored:
     group_key: str
     representative: bool
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Member:
     food_cd: str
     name: str | None
@@ -29,7 +29,7 @@ class Member:
     weight: str | None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Assigned:
     """새로 정한 묶음 한 줄 — 저장할 것."""
     food_cd: str

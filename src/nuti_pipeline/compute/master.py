@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from .. import content_hash
@@ -80,14 +80,6 @@ class Stats:
     new_groups: int = 0
 
 
-@dataclass
-class MasterResult:
-    rows: list[dict[str, str | None]]          # master_id ~ content_hash 32칸. 값은 hash 와 같은 표기, 빈 값은 None
-    grouping: grp.GroupingResult                # 새로 정한 묶음(assigned)은 저장해야 한다
-    stats: Stats
-    new_without_category: list[str]             # 분류가 없는 새 제품 master_id
-
-
 class _Row:
     __slots__ = ("master_id", "source", "report_no", "name", "maker", "ingredients", "category", "brand",
                  "barcode", "serving", "per100", "discontinued", "nutri", "own_barcode")
@@ -99,6 +91,30 @@ class _Row:
         self.per100: list[float | None] = [None] * NUTRIENTS
         self.discontinued = False
         self.nutri: Row | None = None  # 영양성분DB 원본(브랜드용), 푸드QR 은 None
+
+
+@dataclass
+class MasterResult:
+    """계산 결과. 출력 행(master_id ~ content_hash 32칸)은 한꺼번에 들고 있지 않고 iter_rows() 로 하나씩 만든다
+    (32만 행을 dict 로 다 들고 있으면 1GB 가까이 든다)."""
+    grouping: grp.GroupingResult                # 새로 정한 묶음(assigned)은 저장해야 한다
+    stats: Stats
+    new_without_category: list[str]             # 분류가 없는 새 제품 master_id
+    _rows: list[_Row] = field(default_factory=list, repr=False)
+
+    def iter_rows(self) -> Iterator[dict[str, str | None]]:
+        """출력 행을 순서대로 하나씩. 값은 hash 와 같은 표기, 빈 값은 None."""
+        for row in self._rows:
+            yield _to_map(row)
+
+    def rows_for(self, ids: Collection[str]) -> dict[str, dict[str, str | None]]:
+        """ids 에 든 제품의 출력 행만 (master_id → 행)."""
+        return {row.master_id: _to_map(row) for row in self._rows if row.master_id in ids}
+
+    @property
+    def rows(self) -> list[dict[str, str | None]]:
+        """출력 행 전부 (테스트 · 작은 입력용 — 큰 입력은 iter_rows)."""
+        return list(self.iter_rows())
 
 
 def _no_brand(_: BrandInput) -> str | None:
@@ -113,11 +129,16 @@ class MasterBuilder:
         self.rules = rules or NameRules()
         self.brand_fn = brand_fn
         self._clean_cache: dict[str, str] = {}
+        # 같은 글자에서 나온 숫자 · 총내용량은 한 객체를 같이 쓴다 (둘 다 바뀌지 않는 값이라 결과는 같고 메모리만 준다)
+        self._number_cache: dict[str, float | None] = {}
+        self._amount_cache: dict[str, Amount | None] = {}
 
     # ── 전체 ──────────────────────────────────────────────────────────────
 
     def build(self, inp: MasterInput) -> MasterResult:
         self._clean_cache.clear()
+        self._number_cache.clear()
+        self._amount_cache.clear()
         stats = Stats()
 
         # 1·2. 영양성분DB 행
@@ -137,8 +158,8 @@ class MasterBuilder:
             row.report_no = report_no(r.get("ITEM_REPORT_NO"))
             row.name = text(r.get("FOOD_NM_KR"))
             row.maker = text(r.get("MAKER_NM"))
-            row.serving = amount(r.get("Z10500"))
-            row.per100 = [number(r.get(f)) for f in NUTRI_DB_FIELDS]
+            row.serving = self._amount(r.get("Z10500"))
+            row.per100 = [self._number(r.get(f)) for f in NUTRI_DB_FIELDS]
             row.nutri = r
             nutri_rows.append(row)
 
@@ -189,9 +210,10 @@ class MasterBuilder:
 
         # 4. brand
         grouping = self._assign_brands(nutri_rows, inp)
+        for row in nutri_rows:
+            row.nutri = None  # 브랜드에만 쓰는 원본 — 놓아 줘서 메모리를 돌려받는다
 
-        # 5·6. 분류 · 출력
-        out: list[dict[str, str | None]] = []
+        # 5·6. 분류 · 집계 (출력 행은 MasterResult.iter_rows 에서 하나씩 만든다)
         new_without_category: list[str] = []
         for row in all_rows:
             known = row.master_id in inp.categories
@@ -200,7 +222,6 @@ class MasterBuilder:
                 stats.new_products += 1
                 if row.category is None:
                     new_without_category.append(row.master_id)
-            out.append(_to_map(row))
             stats.with_barcode += row.barcode is not None
             stats.with_ingredients += row.ingredients is not None
             stats.discontinued += row.discontinued
@@ -210,7 +231,7 @@ class MasterBuilder:
         stats.nutri_rows = len(nutri_rows)
         stats.foodqr_rows = len(foodqr_rows)
         stats.new_groups = sum(1 for a in grouping.assigned if a.representative)
-        return MasterResult(out, grouping, stats, new_without_category)
+        return MasterResult(grouping, stats, new_without_category, all_rows)
 
     # ── 푸드QR ────────────────────────────────────────────────────────────
 
@@ -285,27 +306,28 @@ class MasterBuilder:
             return row.own_barcode
         if row.report_no is not None:
             for m in by_report:
-                s = m.get(row.report_no)
-                if s:
-                    return min(s)
+                g = m.get(row.report_no)
+                if g is not None:
+                    return g
         key = self.name_key(row.name, row.maker)
         if key is not None:
             for m in by_name:
-                s = m.get(key)
-                if s:
+                g = m.get(key)
+                if g is not None:
                     stats.barcode_by_name += 1
-                    return min(s)
+                    return g
         return None
 
-    def _barcodes_by_name(self, rows: Sequence[Row], name_f: str, maker_f: str, bc_f: str) -> dict[str, set[str]]:
-        m: dict[str, set[str]] = defaultdict(set)
+    def _barcodes_by_name(self, rows: Sequence[Row], name_f: str, maker_f: str, bc_f: str) -> dict[str, str]:
+        """제품명+제조사 키 → 그 키의 바코드 중 가장 작은 것."""
+        m: dict[str, str] = {}
         for r in rows:
             g = gtin14(r.get(bc_f))
             if g is None:
                 continue
             key = self.name_key(r.get(name_f), r.get(maker_f))
             if key is not None:
-                m[key].add(g)
+                _keep_min(m, key, g)
         return m
 
     def name_key(self, name: str | None, maker: str | None) -> str | None:
@@ -321,12 +343,16 @@ class MasterBuilder:
 
     def _assign_brands(self, nutri_rows: list[_Row], inp: MasterInput) -> grp.GroupingResult:
         # 880 바코드 앞 9자리 (보고번호별, C005)
-        prefixes_by_report: dict[str, set[str]] = defaultdict(set)
+        # 보고번호마다 앞 9자리 목록 (겹친 것은 한 번, 정렬한 tuple — 집합보다 메모리가 적고 쓰는 쪽 결과는 같다)
+        collect: dict[str, set[str]] = defaultdict(set)
+        shared: dict[str, str] = {}
         for r in inp.c005:
             rn = report_no(r.get("PRDLST_REPORT_NO"))
             p = prefix880(r.get("BAR_CD"))
             if rn is not None and p is not None:
-                prefixes_by_report[rn].add(p)
+                collect[rn].add(shared.setdefault(p, p))
+        prefixes_by_report: dict[str, tuple[str, ...]] = {rn: tuple(sorted(ps)) for rn, ps in collect.items()}
+        del collect, shared
         # 880 번호 주인표 (brand.md 조회표 4) — 판매원이 있는 행만, 앞 9자리별 판매원 다수결
         votes: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
         for row in nutri_rows:
@@ -370,6 +396,20 @@ class MasterBuilder:
             for row in rows:
                 row.brand = text(brand)
         return grouping
+
+    def _number(self, raw: str | None) -> float | None:
+        if raw is None:
+            return None
+        if raw not in self._number_cache:
+            self._number_cache[raw] = number(raw)
+        return self._number_cache[raw]
+
+    def _amount(self, raw: str | None) -> Amount | None:
+        if raw is None:
+            return None
+        if raw not in self._amount_cache:
+            self._amount_cache[raw] = amount(raw)
+        return self._amount_cache[raw]
 
     def _clean(self, raw: str) -> str:
         c = self._clean_cache.get(raw)
@@ -422,13 +462,20 @@ def _fill_foodqr_nutrients(row: _Row, nut: list[Row]) -> None:
         row.per100[idx] = per100(v, b, amt)
 
 
-def _barcodes_by_report(rows: Sequence[Row], report_f: str, bc_f: str) -> dict[str, set[str]]:
-    m: dict[str, set[str]] = defaultdict(set)
+def _keep_min(m: dict[str, str], key: str, g: str) -> None:
+    cur = m.get(key)
+    if cur is None or g < cur:
+        m[key] = g
+
+
+def _barcodes_by_report(rows: Sequence[Row], report_f: str, bc_f: str) -> dict[str, str]:
+    """보고번호 → 그 보고번호의 바코드 중 가장 작은 것 (여럿이면 가장 작은 것을 쓰므로 그것만 남긴다)."""
+    m: dict[str, str] = {}
     for r in rows:
         rn = report_no(r.get(report_f))
         g = gtin14(r.get(bc_f))
         if rn is not None and g is not None:
-            m[rn].add(g)
+            _keep_min(m, rn, g)
     return m
 
 
@@ -452,21 +499,24 @@ def resolve_barcode_conflicts(rows: list[_Row]) -> int:
     return cleared
 
 
-def _latest_ingredients(rows: Sequence[Row]) -> dict[str, str]:
-    """보고번호 → 원재료. 같은 보고번호가 여럿이면 CHNG_DT 최신 (같으면 나중에 받은 것)."""
-    txt: dict[str, str] = {}
-    date: dict[str, str] = {}
+def latest_ingredient_rows(rows: Iterable[Row]) -> list[Row]:
+    """보고번호마다 원재료로 쓸 행 하나 — CHNG_DT 최신 (같으면 나중에 받은 것). 보고번호 · 원재료가 없는 행은 버린다.
+    build 가 원본을 읽으면서 미리 줄일 때도 이 함수를 쓴다 (줄인 목록에 다시 적용해도 같은 행이 남는다)."""
+    best: dict[str, tuple[str, Row]] = {}
     for r in rows:
         rn = report_no(r.get("PRDLST_REPORT_NO"))
-        raw = text(r.get("RAWMTRL_NM"))
-        if rn is None or raw is None:
+        if rn is None or text(r.get("RAWMTRL_NM")) is None:
             continue
         d = digits(r.get("CHNG_DT"))
-        prev = date.get(rn)
-        if prev is None or d >= prev:
-            date[rn] = d
-            txt[rn] = raw
-    return txt
+        prev = best.get(rn)
+        if prev is None or d >= prev[0]:
+            best[rn] = (d, r)
+    return [r for _, r in best.values()]
+
+
+def _latest_ingredients(rows: Sequence[Row]) -> dict[str, str]:
+    """보고번호 → 원재료. 같은 보고번호가 여럿이면 CHNG_DT 최신 (같으면 나중에 받은 것)."""
+    return {report_no(r.get("PRDLST_REPORT_NO")): text(r.get("RAWMTRL_NM")) for r in latest_ingredient_rows(rows)}
 
 
 def prefix880(raw: str | None) -> str | None:
