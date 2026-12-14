@@ -15,4 +15,6 @@ docs/
 commit-msg.txt
 tables/
 
+.idea/
+
 report/build_report.md
