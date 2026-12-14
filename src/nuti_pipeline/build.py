@@ -151,6 +151,20 @@ def iter_records(conn: sqlite3.Connection, api: str) -> Iterator:
         yield rec(vals)
 
 
+class ReportNumbers:
+    """api 원본의 보고번호(report_no 로 맞춘 값)를 돌 때마다 state.db 에서 다시 읽는다. 없는 행은 건너뛴다."""
+
+    def __init__(self, conn: sqlite3.Connection, api: str, field: str) -> None:
+        self.conn = conn
+        self.api = api
+        self.field = field
+
+    def __iter__(self) -> Iterator[str]:
+        for r in raw_rows(self.conn, self.api):
+            if (rn := report_no(r.get(self.field))) is not None:
+                yield rn
+
+
 class CategoryMap(Mapping[str, str | None]):
     """분류표(category_map) master_id → 분류 코드 — 37만 행을 dict 로 올리지 않고 찾을 때마다 state.db 에서 읽는다."""
 
@@ -166,6 +180,11 @@ class CategoryMap(Mapping[str, str | None]):
     def __contains__(self, master_id: object) -> bool:
         return self.conn.execute("SELECT 1 FROM category_map WHERE master_id = ?", (master_id,)).fetchone() is not None
 
+    def lookup(self, master_id: str) -> tuple[bool, str | None]:
+        """(분류표에 있는가, 분류 코드) 를 한 번에."""
+        row = self.conn.execute("SELECT category FROM category_map WHERE master_id = ?", (master_id,)).fetchone()
+        return (False, None) if row is None else (True, row[0])
+
     def __iter__(self) -> Iterator[str]:
         return (r[0] for r in self.conn.execute("SELECT master_id FROM category_map"))
 
@@ -175,7 +194,7 @@ class CategoryMap(Mapping[str, str | None]):
 
 class StoredGroups(Mapping[str, Stored]):
     """저장된 묶음(brand_groups) food_cd → 묶음 — CategoryMap 처럼 찾을 때마다 state.db 에서 읽는다.
-    has_group_key: 새 묶음 키가 이미 쓰는 키와 겹치는지 (grouping.assign 이 키 전부를 모아 두지 않게)."""
+    has_group_key: 새 묶음 키가 이미 쓰는 키와 겹치는지 (묶음 계산이 키 전부를 모아 두지 않게)."""
 
     def __init__(self, conn: sqlite3.Connection) -> None:
         self.conn = conn
@@ -241,13 +260,8 @@ def load_input(conn: sqlite3.Connection) -> tuple[MasterInput, dict[str, str | N
     nutrition = Source(conn, "FOODQR_NUTRITION")
     maker = Source(conn, "FOODQR_MAKER")
 
-    # 생산중단은 우리 제품 보고번호만 남긴다 (영양성분DB + 푸드QR 영양 · 제조의 보고번호)
-    needed = {report_no(r.get("ITEM_REPORT_NO")) for r in nutri}
-    needed |= {report_no(r.get("IMRPT_NO")) for src in (nutrition, maker) for r in src}
-    needed.discard(None)
-
-    discontinued = frozenset(rn for r in raw_rows(conn, "I2852")
-                             if (rn := report_no(r.get("PRDLST_REPORT_NO"))) in needed)
+    # 생산중단 보고번호 — 계산이 행의 보고번호만 골라 쓴다
+    discontinued = ReportNumbers(conn, "I2852", "PRDLST_REPORT_NO")
 
     categories = CategoryMap(conn)
     stored = StoredGroups(conn)
@@ -308,9 +322,8 @@ def run(conn: sqlite3.Connection, csv_dir: Path, *, force: bool = False, again: 
     del inp  # 원본은 계산이 끝나면 더 쓰지 않는다 — 출력 행을 만드는 동안 메모리를 돌려받는다
     rep.stats = result.stats
     rep.new_groups = result.stats.new_groups
-    keys = set(result.grouping.group_of.values())
-    rep.coupang_total, rep.coupang_matched = len(tables.coupang_fix_map), len(keys & set(tables.coupang_fix_map))
-    rep.fix_total, rep.fix_matched = len(tables.fix1112_map), len(keys & set(tables.fix1112_map))
+    rep.coupang_total, rep.coupang_matched = len(tables.coupang_fix_map), result.count_group_keys(tables.coupang_fix_map)
+    rep.fix_total, rep.fix_matched = len(tables.fix1112_map), result.count_group_keys(tables.fix1112_map)
 
     # 분류: 새 제품 → 규칙 → 남은 것은 이번 CSV 에서 뺀다
     new_ids = set(result.new_without_category)
@@ -339,7 +352,7 @@ def run(conn: sqlite3.Connection, csv_dir: Path, *, force: bool = False, again: 
 
     with conn:
         conn.executemany("INSERT OR IGNORE INTO brand_groups(food_cd, group_key, is_representative) VALUES (?,?,?)",
-                         [(a.food_cd, a.group_key, int(a.representative)) for a in result.grouping.assigned])
+                         ((a.food_cd, a.group_key, int(a.representative)) for a in result.assigned()))
         conn.executemany("INSERT INTO category_map(master_id, category, origin, updated_at) VALUES (?,?, 'rule', ?) "
                          "ON CONFLICT(master_id) DO UPDATE SET category=excluded.category, origin='rule', "
                          "updated_at=excluded.updated_at", [(m, c, now) for m, c in by_rule.items()])
