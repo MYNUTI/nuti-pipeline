@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable, Mapping
+from collections.abc import Container, Iterable, Mapping
 from dataclasses import dataclass, field
 
 from .rules import norm
@@ -48,7 +48,7 @@ def triple(m: Member) -> str:
     return norm(m.name) + "\x1f" + norm(m.maker) + "\x1f" + norm(m.weight)
 
 
-def new_key(t: str, used: set[str]) -> str:
+def new_key(t: str, used: Container[str]) -> str:
     """sha256 앞 16자리. 이미 쓰는 키와 겹치면 뒤에 번호를 붙여 다시."""
     i = 0
     while True:
@@ -58,10 +58,24 @@ def new_key(t: str, used: set[str]) -> str:
         i += 1
 
 
+class _UsedKeys:
+    """이미 쓰는 묶음 키. stored 가 has_group_key 로 키를 찾아 주면(build.StoredGroups) 키 전부를 모아 두지 않는다."""
+
+    def __init__(self, stored: Mapping[str, Stored]) -> None:
+        self.lookup = getattr(stored, "has_group_key", None)
+        self.keys: set[str] = set() if self.lookup is not None else {s.group_key for s in stored.values()}
+
+    def __contains__(self, key: str) -> bool:
+        return key in self.keys or (self.lookup is not None and self.lookup(key))
+
+    def add(self, key: str) -> None:
+        self.keys.add(key)
+
+
 def assign(members: Iterable[Member], stored: Mapping[str, Stored]) -> GroupingResult:
     group_of: dict[str, str] = {}
     triple_to_group: dict[str, str] = {}
-    used = {s.group_key for s in stored.values()}
+    used = _UsedKeys(stored)
     ordered = sorted(members, key=lambda m: m.food_cd)
 
     # 1) 이미 정해진 행 — 세 값 → 묶음 지도 (먼저 본 것)

@@ -10,6 +10,7 @@ import pytest
 from nuti_pipeline import build
 from nuti_pipeline.apis import REQUIRED_FOR_BUILD
 from nuti_pipeline.brand.tables import BrandTables
+from nuti_pipeline.compute.grouping import Stored
 from nuti_pipeline.csv_out import read_master
 from nuti_pipeline.state import db
 
@@ -166,3 +167,14 @@ def test_seed는_이미_있으면_replace_없이_거부(conn, tmp_path):
     with pytest.raises(build.BuildRefused):
         build.seed_categories(conn, tmp_path / "product_master.csv")
     assert build.seed_categories(conn, tmp_path / "product_master.csv", replace=True) == (1, 0)
+
+
+def test_분류표와_묶음표는_dict_로_올리지_않고_state_db_에서_찾는다(conn, tmp_path):
+    seed(conn, tmp_path, {"D1": "0101", "D2": ""}, [("D1", "aaaaaaaaaaaaaaaa", "true")])
+    cats = build.CategoryMap(conn)
+    assert "D1" in cats and "D2" in cats and "D3" not in cats
+    assert cats.get("D1") == "0101" and cats.get("D2") is None and cats.get("D3", "x") == "x"
+    assert len(cats) == 2 and set(cats) == {"D1", "D2"}
+    groups = build.StoredGroups(conn)
+    assert groups.get("D1") == Stored("aaaaaaaaaaaaaaaa", True) and groups.get("D2") is None
+    assert groups.has_group_key("aaaaaaaaaaaaaaaa") and not groups.has_group_key("bbbbbbbbbbbbbbbb")

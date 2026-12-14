@@ -178,6 +178,47 @@ def test_푸드QR은_한국어_바코드당_최신_판_영양을_100g당으로(b
     assert q["brand"] is None                       # 푸드QR 은 브랜드 규칙 밖
 
 
+def test_푸드QR_영양은_더_작은_표시_묶음이_나중에_와도_그_묶음만(builder):
+    r = builder.build(MasterInput(
+        foodqr_list=[foodqr("1001", None, "해물죽", "420g", "20250101", "1")],
+        foodqr_nutrition=[
+            nutrition("1001", "20000000000001", "2", "100g당", "100", "g", "열량", "9999"),
+            nutrition("1001", None, "1", "총 내용량당", "420", "g", "열량", "245"),
+            nutrition("1001", "19910144038912", "1", "총 내용량당", "420", "g", "나트륨", "780"),
+            nutrition("1001", "20000000000003", None, "100g당", "100", "g", "단백질", "50"),
+        ],
+    ))
+    q = row(r, "FQR-1001")
+    assert q["report_no"] == "19910144038912"       # 쓰는 묶음(1번)에서 처음 있는 보고번호
+    assert q["calories_kcal_per_100g"] == "58.33"
+    assert q["sodium_mg_per_100g"] == "185.71"
+    assert q["protein_g_per_100g"] is None          # 번호 없는 행은 번호 있는 묶음이 있으면 안 쓴다
+
+
+def test_푸드QR_영양_번호가_하나도_없으면_전부_쓰고_총내용량은_첫_행_기준량(builder):
+    r = builder.build(MasterInput(
+        foodqr_list=[foodqr("1002", None, "죽", None, "20250101", "1")],
+        foodqr_nutrition=[
+            nutrition("1002", None, None, "총 내용량당", "200", "g", "열량", "100"),
+            nutrition("1002", "19910144038913", None, "총 내용량당", "300", "g", "나트륨", "60"),
+        ],
+    ))
+    q = row(r, "FQR-1002")
+    assert q["report_no"] == "19910144038913"
+    assert q["serving_size"] == "200g"
+    assert q["calories_kcal_per_100g"] == "50"
+    assert q["sodium_mg_per_100g"] == "20"
+
+
+def test_계산_결과의_임시_파일은_close_하면_지운다(builder):
+    from pathlib import Path
+    r = builder.build(MasterInput(nutri_db=[nutri("D1", "과자", "회사", None, "100g", "1", "1")]))
+    path = Path(r._spill.path)
+    assert path.exists() and len(r.rows) == 1
+    r.close()
+    assert not path.exists()
+
+
 def test_영양성분DB와_보고번호가_겹치는_푸드QR은_뺀다(builder):
     r = builder.build(MasterInput(
         nutri_db=[nutri("D1", "과자", "회사", "20020614179957", "100g", "1", "1")],
