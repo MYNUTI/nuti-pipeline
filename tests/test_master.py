@@ -213,7 +213,7 @@ def test_푸드QR_영양_번호가_하나도_없으면_전부_쓰고_총내용�
 def test_계산_결과의_임시_파일은_close_하면_지운다(builder):
     from pathlib import Path
     r = builder.build(MasterInput(nutri_db=[nutri("D1", "과자", "회사", None, "100g", "1", "1")]))
-    path = Path(r._spill.path)
+    path = Path(r._work.path)
     assert path.exists() and len(r.rows) == 1
     r.close()
     assert not path.exists()
